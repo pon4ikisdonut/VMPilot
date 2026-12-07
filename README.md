@@ -11,7 +11,7 @@ VMPilot is a desktop manager for local x86-64 QEMU/KVM virtual machines on Linux
 Enable hardware virtualization in the host firmware. Your user needs read/write access to `/dev/kvm`. Launch VMPilot as your regular user.
 
 ```sh
-sudo pacman -S --needed git python python-gobject gtk3 adwaita-icon-theme qemu-desktop qemu-img spice-gtk edk2-ovmf swtpm virglrenderer mesa
+sudo pacman -S --needed git python python-gobject gtk3 librsvg adwaita-icon-theme qemu-desktop qemu-img spice-gtk edk2-ovmf swtpm virglrenderer mesa
 git clone https://github.com/pon4ikisdonut/VMPilot.git
 cd VMPilot
 ./run.sh
@@ -19,7 +19,7 @@ cd VMPilot
 
 Run `./install.sh` to add a launcher to the desktop menu and `~/.local/bin/vmpilot`. Rerun it after updating the checkout. The installer copies code and assets into `$XDG_DATA_HOME/vmpilot` (default `~/.local/share/vmpilot`). No system services are required.
 
-Other Linux distributions need Python 3.10+, PyGObject, GTK 3, the SpiceClientGtk 3.0 and SpiceClientGLib 2.0 typelibs, Adwaita icons, QEMU with SPICE, USB redirection and user networking, and qemu-img. OVMF supplies UEFI. Software TPM 2.0 uses swtpm. VirGL requires QEMU's virtio-vga-gl, virglrenderer and a working host graphics driver.
+Other Linux distributions need Python 3.10+, PyGObject, GTK 3, the SpiceClientGtk 3.0 and SpiceClientGLib 2.0 typelibs, Adwaita icons, the GdkPixbuf SVG loader (librsvg2-common on Ubuntu), QEMU with SPICE, USB redirection and user networking, and qemu-img. OVMF supplies UEFI. Software TPM 2.0 uses swtpm. VirGL requires QEMU's virtio-vga-gl, virglrenderer and a working host graphics driver.
 
 ## First boot
 

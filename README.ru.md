@@ -11,7 +11,7 @@ VMPilot управляет локальными виртуальными маш�
 Включи виртуализацию в BIOS или UEFI хоста. Пользователю нужен доступ на чтение и запись к `/dev/kvm`. Запускай VMPilot от обычного пользователя.
 
 ```sh
-sudo pacman -S --needed git python python-gobject gtk3 adwaita-icon-theme qemu-desktop qemu-img spice-gtk edk2-ovmf swtpm virglrenderer mesa
+sudo pacman -S --needed git python python-gobject gtk3 librsvg adwaita-icon-theme qemu-desktop qemu-img spice-gtk edk2-ovmf swtpm virglrenderer mesa
 git clone https://github.com/pon4ikisdonut/VMPilot.git
 cd VMPilot
 ./run.sh
