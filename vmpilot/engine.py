@@ -7,6 +7,7 @@ import socket
 import subprocess
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -49,6 +50,45 @@ def status(vm):
         return "off"
     except (OSError, RuntimeError, ValueError):
         return "unknown"
+
+
+CONSOLE_STATES = {"running", "paused", "io-error"}
+LOW_SPACE = 1024**3
+
+
+@dataclass(frozen=True)
+class Storage:
+    path: Path
+    free: int | None
+    reason: str = ""
+
+
+def storage(vm, state):
+    """Inspect the failing backend, without guessing ENOSPC from free space alone."""
+    path, reason = vm.disk, ""
+    if state == "io-error":
+        try:
+            blocks = qmp(vm, "query-block")
+            failed = [b for b in blocks if b.get("io-status") in ("nospace", "failed")]
+            if failed:
+                block = next((b for b in failed if b["io-status"] == "nospace"), failed[0])
+                reason = block["io-status"]
+                filename = block.get("inserted", {}).get("file")
+                if filename and filename.startswith("/"):
+                    path = Path(filename)
+        except (OSError, RuntimeError, ValueError):
+            # Keep the console available even if this second QMP call fails.
+            pass
+    try:
+        free = shutil.disk_usage(path.parent).free
+    except OSError:
+        free = None
+    return Storage(path, free, reason)
+
+
+def probe(vm):
+    state = status(vm)
+    return state, storage(vm, state) if state in CONSOLE_STATES else None
 
 
 def ovmf():
@@ -237,7 +277,7 @@ def start(vm):
             for _ in range(200):
                 if proc.poll() is not None:
                     raise RuntimeError(log.read_text(errors="replace")[-3000:] or "QEMU exited")
-                if (rt / "spice").exists() and status(vm) == "running":
+                if (rt / "spice").exists() and status(vm) in CONSOLE_STATES:
                     return proc, tpm
                 time.sleep(0.05)
             raise TimeoutError(str(log))

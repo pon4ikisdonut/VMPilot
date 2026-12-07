@@ -37,6 +37,7 @@ def state_label(state):
         "running": tr("Running", "Работает"),
         "off": tr("Powered off", "Выключена"),
         "paused": tr("Paused", "На паузе"),
+        "io-error": tr("Paused · disk I/O error", "На паузе · ошибка диска"),
         "busy": tr("Working…", "Выполняется…"),
         "unknown": tr("Reconnecting…", "Переподключение…"),
     }.get(state, state)
@@ -65,6 +66,8 @@ class Window(Gtk.ApplicationWindow):
         self.pool = ThreadPoolExecutor(max_workers=5)
         self.pages, self.sessions, self.states, self.children = {}, {}, {}, {}
         self.busy, self.polling = set(), set()
+        self.storage = {}
+        self.revisions = {}
         self.jobs = 0
         self.gl_ok = widgets.supports_gl()
         self.full = False
@@ -89,6 +92,7 @@ class Window(Gtk.ApplicationWindow):
             self.jobs += 1
             if uid:
                 self.busy.add(uid)
+                self.revisions[uid] = self.revisions.get(uid, 0) + 1
             self.update()
         future = self.pool.submit(fn)
 
@@ -143,6 +147,16 @@ class Window(Gtk.ApplicationWindow):
         self.controls = {}
         self.menu = add(root, Gtk.MenuBar())
         self.bar = add(root, style(box(gap=2), "bar"))
+        self.notice = add(root, style(box(gap=12), "disk-notice"))
+        add(self.notice, icon("dialog-warning", 22))
+        details = add(self.notice, box(True, gap=3), True)
+        self.notice_text = add(details, text("", wrap=True))
+        self.notice_text.set_max_width_chars(70)
+        self.notice_path = add(details, short("", 65))
+        self.retry = add(
+            self.notice, button(tr("Retry I/O", "Повторить ввод-вывод"), self.start, "media-playback-start")
+        )
+        self.retry.set_valign(Gtk.Align.CENTER)
         self.pane = add(root, Gtk.Paned(), True)
         self.side = style(box(True), "library")
         self.pane.pack1(self.side, False, False)
@@ -361,7 +375,9 @@ class Window(Gtk.ApplicationWindow):
             state = self.states.get(vm.uid, "off")
             add(content, style(icon("video-display", 19), "good" if state == "running" else "muted"))
             add(content, short(vm.name, 19), True)
-            if state in ("paused", "running"):
+            if state == "io-error":
+                add(content, style(icon("dialog-warning", 16), "disk-warning"))
+            elif state in ("paused", "running"):
                 add(
                     content,
                     style(icon("media-playback-" + ("start" if state == "running" else "pause"), 13), "good"),
@@ -450,7 +466,7 @@ class Window(Gtk.ApplicationWindow):
         self.disconnect_vm(vm.uid)
         clear(page)
         self.tabs.set_tab_label(page, self.tab_label(vm.name, vm))
-        if self.states.get(vm.uid) in ("running", "paused"):
+        if self.states.get(vm.uid) in engine.CONSOLE_STATES:
             if vm.gpu == "virtio-vga-gl" and not self.gl_ok:
                 add(
                     page,
@@ -569,24 +585,67 @@ class Window(Gtk.ApplicationWindow):
                 screen.destroy()
             session.disconnect()
 
+    def update_notice(self, vm):
+        uid = vm.uid if vm else None
+        state = self.states.get(uid)
+        disk = self.storage.get(uid)
+        failed = state == "io-error"
+        low = disk and disk.free is not None and disk.free < engine.LOW_SPACE
+        if not failed and not (low and state in engine.CONSOLE_STATES):
+            self.notice.hide()
+            return
+        if failed and disk and disk.reason == "nospace":
+            msg = tr(
+                "VM paused because the host ran out of space.",
+                "ВМ на паузе из-за нехватки места на диске хоста.",
+            )
+            if low:
+                msg += tr(" Free space before retrying.", " Освободи место перед повтором.")
+        elif failed:
+            msg = tr(
+                "VM paused after a disk I/O error. Check the storage device before retrying.",
+                "ВМ на паузе из-за ошибки ввода-вывода. Проверь доступность диска перед повтором.",
+            )
+        else:
+            msg = tr(
+                "Low host disk space. The VM may pause if the disk fills up.",
+                "На диске хоста мало места. Если оно закончится, ВМ встанет на паузу.",
+            )
+        if disk and disk.free is not None:
+            free = disk.free / 2**20
+            if free >= 1024:
+                msg += tr(f" Now free: {free / 1024:.1f} GiB.", f" Сейчас свободно: {free / 1024:.1f} ГиБ.")
+            else:
+                msg += tr(f" Now free: {free:.1f} MiB.", f" Сейчас свободно: {free:.1f} МиБ.")
+        self.notice_text.set_text(msg)
+        path = str(disk.path if disk else vm.disk)
+        self.notice_path.set_text(path)
+        self.notice_path.set_tooltip_text(path)
+        if not self.notice.get_visible():
+            self.notice.show_all()
+        self.retry.set_visible(failed)
+        self.retry.set_sensitive(uid not in self.busy)
+
     def update(self):
         if self.closed:
             return False
         vm = self.current()
         uid = vm.uid if vm else None
         state = "busy" if uid in self.busy else self.states.get(uid, "unknown")
-        on, off = state in ("running", "paused"), state == "off"
+        self.update_notice(vm)
+        on, off = state in engine.CONSOLE_STATES, state == "off"
+        healthy = state in ("running", "paused")
         available = dict(
-            start=off or state == "paused",
+            start=off or state in ("paused", "io-error"),
             pause=state == "running",
-            reset=on,
+            reset=healthy,
             shutdown=state == "running",
             force=on,
-            cad=on,
+            cad=healthy,
             media=on or off,
             eject=(on or off) and bool(vm and vm.iso),
             usb=on and vm.usb,
-            edit=off,
+            edit=off or on,
             snap=off,
             clone=off,
             remove=off,
@@ -628,27 +687,40 @@ class Window(Gtk.ApplicationWindow):
                 continue
             self.polling.add(uid)
 
-            def result(s, v=vm):
+            def result(report, v=vm, revision=self.revisions.get(uid, 0)):
                 self.polling.discard(v.uid)
-                if v.uid not in self.busy and self.lib.vms.get(v.uid) is v:
-                    self.set_state(v, s)
+                if (
+                    v.uid not in self.busy
+                    and self.lib.vms.get(v.uid) is v
+                    and revision == self.revisions.get(v.uid, 0)
+                ):
+                    self.set_state(v, *report)
 
-            self.work(lambda v=vm: engine.status(v), result, quiet=True)
+            self.work(lambda v=vm: engine.probe(v), result, quiet=True)
         for uid, processes in list(self.children.items()):
             if all(p is None or p.poll() is not None for p in processes):
                 del self.children[uid]
         return True
 
-    def set_state(self, vm, state):
+    def set_state(self, vm, state, disk=None):
+        if disk:
+            self.storage[vm.uid] = disk
+        else:
+            self.storage.pop(vm.uid, None)
         old = self.states.get(vm.uid)
         self.states[vm.uid] = state
         if old == state:
             return
-        if state == "off" and old in ("running", "paused", "unknown"):
-            self.message.set_text(state_label(state))
         self.library()
         self.home_page()
-        if vm.uid in self.pages and (state in ("running", "paused")) != (vm.uid in self.sessions):
+        if (
+            vm.uid in self.pages
+            and state != "unknown"
+            and (
+                (state in engine.CONSOLE_STATES) != (vm.uid in self.sessions)
+                or (state == "off" and old not in engine.CONSOLE_STATES)
+            )
+        ):
             if self.full and self.current() == vm:
                 self.fullscreen_mode()
             self.render(vm)
@@ -656,7 +728,7 @@ class Window(Gtk.ApplicationWindow):
 
     def register(self, vm):
         self.lib.add(vm)
-        self.states[vm.uid] = engine.status(vm)
+        self.states[vm.uid], self.storage[vm.uid] = engine.probe(vm)
         self.library()
         self.home_page()
         if vm.uid in self.pages:
@@ -710,7 +782,9 @@ class Window(Gtk.ApplicationWindow):
 
     def settings(self):
         vm = self.current()
-        if vm and vm.uid not in self.busy and self.states.get(vm.uid) == "off":
+        if vm and vm.uid not in self.busy and self.states.get(vm.uid) in engine.CONSOLE_STATES:
+            edit(self, self.lib.root, vm, readonly=True)
+        elif vm and vm.uid not in self.busy and self.states.get(vm.uid) == "off":
             result = edit(self, self.lib.root, vm)
             if result:
                 try:
@@ -730,6 +804,8 @@ class Window(Gtk.ApplicationWindow):
             self.close_tab(vm)
             self.lib.remove(vm)
             self.states.pop(vm.uid, None)
+            self.storage.pop(vm.uid, None)
+            self.revisions.pop(vm.uid, None)
             self.library()
             self.home_page()
             self.update()
@@ -741,7 +817,7 @@ class Window(Gtk.ApplicationWindow):
         vm = self.current()
         if not vm or vm.uid in self.busy:
             return
-        if self.states.get(vm.uid) == "paused":
+        if self.states.get(vm.uid) in ("paused", "io-error"):
             self.control("cont")
         elif self.states.get(vm.uid) == "off":
             if vm.gpu == "virtio-vga-gl" and not self.gl_ok:
@@ -753,11 +829,31 @@ class Window(Gtk.ApplicationWindow):
                 )
                 return
 
-            def started(children):
-                self.children[vm.uid] = children
-                self.set_state(vm, "running")
+            disk = engine.storage(vm, "off")
+            if disk.free is not None and disk.free < engine.LOW_SPACE:
+                mib = disk.free / 2**20
+                if not popup(
+                    self,
+                    tr("Low disk space on host", "Мало места на диске хоста"),
+                    tr(
+                        f"Only {mib:.1f} MiB free. The VM may pause during writes.",
+                        f"Свободно всего {mib:.1f} МиБ. При записи ВМ может встать на паузу.",
+                    )
+                    + f"\n{disk.path}",
+                    True,
+                ):
+                    return
 
-            self.work(lambda: engine.start(vm), started, vm.uid)
+            def launch():
+                children = engine.start(vm)
+                return children, engine.probe(vm)
+
+            def started(result):
+                children, report = result
+                self.children[vm.uid] = children
+                self.set_state(vm, *report)
+
+            self.work(launch, started, vm.uid)
 
     def control(self, cmd, force=False, **kwargs):
         vm = self.current()
@@ -769,10 +865,11 @@ class Window(Gtk.ApplicationWindow):
         ):
             return
 
-        def after(_):
-            self.poll()
+        def execute():
+            engine.qmp(vm, cmd, **kwargs)
+            return engine.probe(vm)
 
-        self.work(lambda: engine.qmp(vm, cmd, **kwargs), after, vm.uid)
+        self.work(execute, lambda report: self.set_state(vm, *report), vm.uid)
 
     def cad(self):
         self.control("send-key", keys=[{"type": "qcode", "data": k} for k in ("ctrl", "alt", "delete")])

@@ -58,3 +58,5 @@ notebook > stack, viewport { background: @bg; }
 .monitor { background: #111720; border: 1px solid #354050; border-radius: 6px; padding: 24px; }
 .monitor label { color: #91a5bd; }
 .dialog-action-area { padding: 8px; }
+.disk-notice { background: #3a301f; color: #ffdb9a; padding: 10px 16px; border-bottom: 1px solid #7a5b31; }
+.disk-warning, .disk-notice image { color: #ffc16b; }

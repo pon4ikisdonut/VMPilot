@@ -9,7 +9,7 @@ from .model import PROFILES, VM
 from .widgets import Gtk, add, button, choose, dialog, popup, supports_gl, text, tr
 
 
-def edit(parent, root, original=None, source=None, clone=False):
+def edit(parent, root, original=None, source=None, clone=False, readonly=False):
     new = not original or clone
     title = (
         tr("Clone virtual machine", "Клонировать виртуальную машину")
@@ -20,7 +20,19 @@ def edit(parent, root, original=None, source=None, clone=False):
         if new
         else tr("Virtual machine settings", "Параметры виртуальной машины")
     )
-    d = dialog(parent, title, tr("Create", "Создать") if new else tr("Save", "Сохранить"))
+    ok = tr("Create", "Создать") if new else tr("Save", "Сохранить")
+    d = dialog(parent, title, None if readonly else ok)
+    if readonly:
+        add(
+            d.get_content_area(),
+            text(
+                tr(
+                    "Read only. Shut down the VM before changing hardware.",
+                    "Только просмотр. Чтобы изменить оборудование, заверши работу ВМ.",
+                ),
+                "muted",
+            ),
+        )
     d.set_default_size(705, 492)
     tabs = add(d.get_content_area(), Gtk.Notebook(), True)
     values, fields = {}, {}
@@ -203,6 +215,13 @@ def edit(parent, root, original=None, source=None, clone=False):
     if not original:
         profile.connect("changed", preset)
         preset(profile)
+    if readonly:
+        for grid in tabs.get_children():
+            grid.set_sensitive(False)
+        d.show_all()
+        d.run()
+        d.destroy()
+        return
     d.show_all()
     name.grab_focus()
     while d.run() == Gtk.ResponseType.OK:

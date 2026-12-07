@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 @unittest.skipUnless(os.getenv("VMPILOT_UI_TEST") == "1", "opt-in GTK integration")
@@ -82,8 +83,50 @@ class UITest(unittest.TestCase):
                         s = win.sessions.get(vm.uid)
                         return s and s[1] and s[1].get_property("ready")
 
-                    win.start()
+                    # Trigger a real one-shot ENOSPC in QEMU without filling a host volume.
+                    from vmpilot.model import image
+
+                    vm.disk_bus = "sata"
+                    vm.save()
+                    # BIOS writes the boot sector to the next sector, then idles.
+                    boot = bytes.fromhex("31 c0 8e c0 bb 00 7c b8 01 03 b9 02 00 b6 00 cd 13 f4 eb fd")
+                    raw = Path(tmp) / "blank.img"
+                    raw.write_bytes(boot.ljust(510, bytes(1)) + bytes.fromhex("55 aa"))
+                    with raw.open("ab") as file:
+                        file.truncate(2**24)
+                    image("convert", "-O", "qcow2", raw, vm.disk)
+                    rules = Path(tmp) / "fault"
+                    rules.write_text(
+                        '[inject-error]\nevent = "write_aio"\nerrno = "28"\nonce = "on"\nimmediately = "on"\n'
+                    )
+                    args = engine.command(vm)
+                    drive = next(i for i, arg in enumerate(args) if "id=os," in arg)
+                    args[drive] = (
+                        args[drive].replace("file=", f"file=blkdebug:{rules}:", 1) + ",werror=enospc"
+                    )
+                    with patch.object(engine, "command", return_value=args):
+                        win.start()
+                        wait(lambda: win.states[vm.uid] == "io-error")
                     wait(ready)
+                    self.assertEqual(win.storage[vm.uid].reason, "nospace")
+                    self.assertTrue(win.notice.get_visible())
+                    self.assertTrue(win.retry.get_sensitive())
+                    for key in ("start", "edit", "force", "reconnect"):
+                        self.assertTrue(win.controls[key][0].get_sensitive(), key)
+                    self.assertFalse(win.controls["snap"][0].get_sensitive())
+                    self.assertFalse(win.controls["remove"][0].get_sensitive())
+                    with patch("vmpilot.app.edit") as editor:
+                        win.settings()
+                        editor.assert_called_once_with(win, library.root, vm, readonly=True)
+                    win.close_tab()
+                    win.open_tab(vm)
+                    wait(ready)
+                    session = win.sessions[vm.uid][0]
+                    self.assertEqual(engine.status(vm), "io-error")
+                    win.retry.clicked()
+                    wait(lambda: win.states[vm.uid] == "running")
+                    self.assertIs(win.sessions[vm.uid][0], session)
+                    self.assertFalse(win.notice.get_visible())
                     win.control("stop")
                     wait(lambda: win.states[vm.uid] == "paused")
                     win.start()

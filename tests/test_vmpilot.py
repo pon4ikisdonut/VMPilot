@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from vmpilot import engine
 from vmpilot.model import VM, Library, image, info
@@ -16,6 +17,23 @@ class Workspace(unittest.TestCase):
         self.root = Path(temp.name)
         self.vm = VM(self.root / "VM, 1", "Test, 1", size=1, ram=512, uefi=False)
         self.vm.create()
+
+    def test_failed_device_is_not_assumed_to_be_out_of_space(self):
+        blocks = [
+            {"device": "os", "io-status": "ok"},
+            {"device": "cd", "io-status": "failed", "inserted": {"file": str(self.root / "dvd.iso")}},
+        ]
+        with patch.object(engine, "qmp", return_value=blocks):
+            report = engine.storage(self.vm, "io-error")
+        self.assertEqual(report.path, self.root / "dvd.iso")
+        self.assertEqual(report.reason, "failed")
+
+    def test_io_error_survives_lost_block_query(self):
+        with patch.object(engine, "qmp", side_effect=[{"status": "io-error"}, TimeoutError()]):
+            state, disk = engine.probe(self.vm)
+        self.assertIn(state, engine.CONSOLE_STATES)
+        self.assertEqual(disk.path, self.vm.disk)
+        self.assertEqual(disk.reason, "")
 
     def test_catalogue(self):
         path = self.root / "library.json"
