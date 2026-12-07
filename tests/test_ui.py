@@ -6,6 +6,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
 
 
 @unittest.skipUnless(os.getenv("VMPILOT_UI_TEST") == "1", "opt-in GTK integration")
@@ -88,8 +89,13 @@ class UITest(unittest.TestCase):
 
                     vm.disk_bus = "sata"
                     vm.save()
-                    # BIOS writes the boot sector to the next sector, then idles.
-                    boot = bytes.fromhex("31 c0 8e c0 bb 00 7c b8 01 03 b9 02 00 b6 00 cd 13 f4 eb fd")
+                    # Write a sector, fill VGA mode 13h with cyan, then echo BIOS
+                    # keyboard input to QEMU's debug port without any guest tools.
+                    boot = bytes.fromhex(
+                        "31 c0 8e c0 bb 00 7c b8 01 03 b9 02 00 b6 00 cd 13 "
+                        "b8 13 00 cd 10 b8 00 a0 8e c0 31 ff b9 00 fa b0 03 fc f3 aa "
+                        "31 c0 cd 16 e6 e9 eb f8"
+                    )
                     raw = Path(tmp) / "blank.img"
                     raw.write_bytes(boot.ljust(510, bytes(1)) + bytes.fromhex("55 aa"))
                     with raw.open("ab") as file:
@@ -99,7 +105,8 @@ class UITest(unittest.TestCase):
                     rules.write_text(
                         '[inject-error]\nevent = "write_aio"\nerrno = "28"\nonce = "on"\nimmediately = "on"\n'
                     )
-                    args = engine.command(vm)
+                    typed = Path(tmp) / "typed"
+                    args = engine.command(vm) + ["-debugcon", f"file:{typed}"]
                     drive = next(i for i, arg in enumerate(args) if "id=os," in arg)
                     args[drive] = (
                         args[drive].replace("file=", f"file=blkdebug:{rules}:", 1) + ",werror=enospc"
@@ -127,6 +134,30 @@ class UITest(unittest.TestCase):
                     wait(lambda: win.states[vm.uid] == "running")
                     self.assertIs(win.sessions[vm.uid][0], session)
                     self.assertFalse(win.notice.get_visible())
+                    screen = win.sessions[vm.uid][1]
+                    wait(lambda: screen.stretch.dimensions() == (640, 400))
+                    rect = screen.stretch.viewport()
+                    self.assertIsNotNone(rect)
+                    self.assertEqual(rect.pointer(0, 0), (rect.left, rect.top))
+                    screen.stretch.set_enabled(False)
+                    self.assertIsNone(screen.stretch.viewport())
+                    screen.stretch.set_enabled(True)
+                    win.present()
+                    screen.grab_focus()
+                    wait(lambda: win.is_active() and screen.is_focus() and screen.props.ready)
+                    clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                    clipboard.set_text("Testing 123_! + /", -1)
+                    event = SimpleNamespace(keyval=Gdk.KEY_v, state=Gdk.ModifierType.CONTROL_MASK)
+                    self.assertTrue(win.keys(win, event))
+                    self.assertTrue(win.release_key(win, event))
+                    wait(lambda: win.typing is None and typed.read_bytes() == b"Testing 123_! + /")
+                    win.search.grab_focus()
+                    self.assertFalse(win.keys(win, event))
+                    screen.grab_focus()
+                    win.paste()
+                    win.tabs.set_current_page(0)
+                    self.assertIsNone(win.typing)
+                    win.open_tab(vm)
                     win.control("stop")
                     wait(lambda: win.states[vm.uid] == "paused")
                     win.start()

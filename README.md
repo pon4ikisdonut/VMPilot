@@ -28,6 +28,16 @@ Other Linux distributions need Python 3.10+, PyGObject, GTK 3, the SpiceClientGt
 3. Press **Ctrl+B** to start. After installation, eject the ISO from the Virtual Machine menu. **Ctrl+Alt** releases captured input. **F11** toggles full screen. **Ctrl+Alt+Insert** sends Ctrl+Alt+Del.
 4. Install spice-vdagent in compatible guests for clipboard and automatic resize. Folder sharing uses spice-webdavd and defaults to read-only. USB redirection requires host device permissions. NAT works without a bridge. Bridged networking needs an existing interface and qemu-bridge-helper permissions.
 
+### Stretch and type clipboard text
+
+**Display → Stretch to fill window** fills both axes by default. Turn it off to keep the original aspect ratio. VMPilot remembers your choice.
+
+Focus a field inside the guest, release the pointer with **Ctrl+Alt**, then press **Ctrl+V** in VMPilot. The toolbar paste button also types the clipboard using the virtual keyboard. This works without a guest agent. A captured pointer leaves the shortcut to the guest. The library search field keeps normal paste behavior.
+
+- Use a US English guest layout, or enable **Virtual Machine → Type using Russian guest layout** when the guest uses Russian. The setting maps keys without changing the guest's layout.
+- With the Linux profile and US layout, non-ASCII text uses Ctrl+Shift+U in applications that support Unicode input. In installers and text consoles, stick to characters on the active guest layout.
+- Press **Esc** to cancel. Switching tabs or leaving the window stops typing. Text containing line breaks or tabs requires confirmation because Enter may submit a command. VMPilot never appends Enter.
+
 ### Linux 3D
 
 Select **Hardware → VirtIO GPU · VirGL 3D**. The host needs an accessible DRM render node and DRI3 under X11. The guest needs the virtio_gpu kernel driver and Mesa. Run `glxinfo -B` inside a graphical guest and look for `virgl` in the renderer. Use VirtIO GPU 2D if GL initialization fails. Windows 3D acceleration and GPU passthrough are outside this release.

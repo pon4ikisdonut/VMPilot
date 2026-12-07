@@ -10,7 +10,8 @@ from gi.repository import Gio, GLib, GObject
 from gi.repository import SpiceClientGLib as Protocol
 from gi.repository import SpiceClientGtk as Spice
 
-from . import engine, widgets
+from . import engine, keyboard, widgets
+from .display import Stretch
 from .editor import edit
 from .model import VM, Library
 from .widgets import (
@@ -66,17 +67,22 @@ class Window(Gtk.ApplicationWindow):
         self.pool = ThreadPoolExecutor(max_workers=5)
         self.pages, self.sessions, self.states, self.children = {}, {}, {}, {}
         self.busy, self.polling = set(), set()
+        self.stretch = self.lib.data.get("stretch", True)
         self.storage = {}
         self.revisions = {}
         self.jobs = 0
         self.gl_ok = widgets.supports_gl()
         self.full = False
+        self.typing = None
+        self.paste_key_down = False
         self.closed = False
         self.accels = Gtk.AccelGroup()
         self.add_accel_group(self.accels)
         self.connect("delete-event", self.closing)
         self.connect("destroy", self.cleanup)
         self.connect("key-press-event", self.keys)
+        self.connect("key-release-event", self.release_key)
+        self.connect("focus-out-event", self.focus_lost)
         self.build()
         self.poll()
         self.timer = GLib.timeout_add(1400, self.poll)
@@ -134,6 +140,7 @@ class Window(Gtk.ApplicationWindow):
         return False
 
     def cleanup(self, *_):
+        self.cancel_typing()
         self.closed = True
         GLib.source_remove(self.timer)
         for uid in list(self.sessions):
@@ -180,6 +187,7 @@ class Window(Gtk.ApplicationWindow):
         self.pane.pack2(self.tabs, True, False)
         self.home = box(True)
         self.tabs.append_page(scroll(self.home), self.tab_label(tr("Home", "Главная")))
+        self.tabs.connect("switch-page", lambda *_: self.cancel_typing())
         self.tabs.connect("switch-page", lambda *_: GLib.idle_add(self.update))
         self.foot = add(root, style(box(gap=12), "foot"))
         self.message = add(self.foot, text(""), True)
@@ -273,6 +281,18 @@ class Window(Gtk.ApplicationWindow):
         )
         action("force", tr("Force power off", "Выключить принудительно"), lambda: self.control("quit", True))
         sep()
+        action(
+            "paste",
+            tr("Type clipboard text    Ctrl+V", "Напечатать текст из буфера    Ctrl+V"),
+            self.paste,
+            "",
+            "edit-paste",
+        )
+        self.russian = Gtk.CheckMenuItem(
+            label=tr("Type using Russian guest layout", "Печатать в русской раскладке гостя")
+        )
+        self.russian.connect("toggled", self.set_layout)
+        self.sub.append(self.russian)
         action("cad", "Ctrl + Alt + Del", self.cad, "<Primary><Alt>Insert", "input-keyboard")
         action("media", tr("Change CD/DVD…", "Сменить CD/DVD…"), self.change_iso, "", "media-optical")
         action("eject", tr("Eject CD/DVD", "Извлечь CD/DVD"), lambda: self.change_iso(True))
@@ -296,6 +316,10 @@ class Window(Gtk.ApplicationWindow):
             "F11",
             "view-fullscreen",
         )
+        stretch = Gtk.CheckMenuItem(label=tr("Stretch to fill window", "Растянуть изображение на всё окно"))
+        stretch.set_active(self.stretch)
+        stretch.connect("toggled", self.toggle_stretch)
+        self.sub.append(stretch)
         action("reconnect", tr("Reconnect console", "Переподключить консоль"), self.reconnect)
         group(tr("Language", "Язык"))
         for code, label in [("ru", "Русский"), ("en", "English")]:
@@ -499,7 +523,9 @@ class Window(Gtk.ApplicationWindow):
                     return
                 screen = Spice.Display.new(sender, channel.get_property("channel-id"))
                 screen.set_property("scaling", True)
+                screen.set_property("only-downscale", False)
                 screen.set_property("resize-guest", True)
+                screen.stretch = Stretch(screen, channel, gtk_session, self.stretch)
                 screen.set_grab_keys(Spice.GrabSequence.new_from_string("Control_L+Alt_L"))
                 self.sessions[vm.uid] = (sender, screen, gtk_session)
                 waiting.destroy()
@@ -577,11 +603,16 @@ class Window(Gtk.ApplicationWindow):
         page.show_all()
 
     def disconnect_vm(self, uid):
+        if self.typing == uid:
+            self.cancel_typing()
         if uid in self.sessions:
             session, screen, _ = self.sessions.pop(uid)
             if screen:
-                screen.keyboard_ungrab()
-                screen.mouse_ungrab()
+                if self.get_focus() is screen:
+                    self.set_focus(None)
+                if screen.get_realized():
+                    screen.keyboard_ungrab()
+                    screen.mouse_ungrab()
                 screen.destroy()
             session.disconnect()
 
@@ -633,6 +664,8 @@ class Window(Gtk.ApplicationWindow):
         uid = vm.uid if vm else None
         state = "busy" if uid in self.busy else self.states.get(uid, "unknown")
         self.update_notice(vm)
+        self.russian.set_sensitive(bool(vm))
+        self.russian.set_active(bool(vm and self.lib.data.get("ru_layout", {}).get(uid, False)))
         on, off = state in engine.CONSOLE_STATES, state == "off"
         healthy = state in ("running", "paused")
         available = dict(
@@ -642,6 +675,7 @@ class Window(Gtk.ApplicationWindow):
             shutdown=state == "running",
             force=on,
             cad=healthy,
+            paste=state == "running" and uid in self.sessions and self.typing is None,
             media=on or off,
             eject=(on or off) and bool(vm and vm.iso),
             usb=on and vm.usb,
@@ -674,6 +708,10 @@ class Window(Gtk.ApplicationWindow):
                 )
         if self.jobs:
             msg = state_label("busy")
+        if self.typing is not None:
+            msg = tr(
+                "Typing clipboard text…   ·   Esc to cancel", "Печатаю текст из буфера…   ·   Esc для отмены"
+            )
         self.message.set_text(msg)
         count = sum(s == "running" for s in self.states.values())
         self.summary.set_text("QEMU / KVM     ·     " + tr(f"{count} running", f"Работает ВМ: {count}"))
@@ -975,6 +1013,16 @@ class Window(Gtk.ApplicationWindow):
         finally:
             d.destroy()
 
+    def toggle_stretch(self, item):
+        self.stretch = self.lib.data["stretch"] = item.get_active()
+        for _, screen, _ in self.sessions.values():
+            if screen:
+                screen.stretch.set_enabled(self.stretch)
+        try:
+            self.lib.save()
+        except OSError as e:
+            self.error(e)
+
     def toggle_side(self):
         self.side.set_visible(not self.side.get_visible())
 
@@ -993,7 +1041,140 @@ class Window(Gtk.ApplicationWindow):
         self.side.set_visible(not self.full and self.side_visible)
         self.tabs.set_show_tabs(not self.full)
 
+    def set_layout(self, item):
+        vm = self.current()
+        if not vm:
+            return
+        layouts = self.lib.data.setdefault("ru_layout", {})
+        if layouts.get(vm.uid, False) != item.get_active():
+            layouts[vm.uid] = item.get_active()
+            try:
+                self.lib.save()
+            except OSError as e:
+                self.error(e)
+
+    def cancel_typing(self):
+        if self.typing is not None:
+            self.typing = None
+            GLib.idle_add(self.update)
+
+    def focus_lost(self, *_):
+        self.paste_key_down = False
+        self.cancel_typing()
+        return False
+
+    @staticmethod
+    def is_v(event):
+        # Ctrl+V should also work with a Russian host keyboard (Cyrillic м).
+        return Gdk.keyval_to_lower(event.keyval) in (Gdk.KEY_v, Gdk.KEY_Cyrillic_em)
+
+    def release_key(self, _, event):
+        if self.paste_key_down and self.is_v(event):
+            self.paste_key_down = False
+            return True
+        return False
+
+    def paste(self):
+        vm = self.current()
+        if not vm or self.typing is not None or self.states.get(vm.uid) != "running":
+            return
+        session, screen, _ = self.sessions.get(vm.uid, (None, None, None))
+        if not screen or not screen.props.ready:
+            return
+        inputs = next((c for c in session.get_channels() if isinstance(c, Protocol.InputsChannel)), None)
+        if inputs is None:
+            return
+        token = object()
+        self.paste_token = token
+        self.typing = vm.uid
+        self.update()
+
+        def active():
+            return (
+                not self.closed
+                and self.paste_token is token
+                and self.typing == vm.uid
+                and self.current() is vm
+                and self.states.get(vm.uid) == "running"
+                and self.sessions.get(vm.uid, (None,))[0] is session
+                and not isinstance(self.get_focus(), (Gtk.Entry, Gtk.TextView))
+            )
+
+        def received(_, value, _data):
+            if not active() or not value:
+                if self.paste_token is token:
+                    self.cancel_typing()
+                return
+            value = value.replace("\r\n", "\n").replace("\r", "\n")
+            if "\n" in value or "\t" in value:
+                # Enter can submit a command. Never send it without an explicit choice.
+                self.cancel_typing()
+                if not popup(
+                    self,
+                    tr("Type text with Enter or Tab?", "Напечатать текст с Enter или Tab?"),
+                    tr(
+                        "These keys may run commands or change the active field.",
+                        "Эти клавиши могут выполнить команды или сменить активное поле.",
+                    ),
+                    True,
+                ):
+                    return
+                self.typing = vm.uid
+                self.update()
+            russian = self.russian.get_active()
+            caps = bool(inputs.props.key_modifiers & Protocol.InputsLock.CAPS_LOCK)
+            try:
+                strokes = iter(list(keyboard.plan(value, russian, vm.profile == "Linux", caps)))
+            except ValueError as error:
+                self.cancel_typing()
+                self.error(
+                    tr(
+                        f"Cannot type {error} in the selected guest layout. Check the Virtual Machine menu.",
+                        f"Символ {error} недоступен в выбранной раскладке гостя. Проверь меню «Виртуальная машина».",
+                    )
+                )
+                return
+            # Ctrl may already have reached the focused SPICE widget before V.
+            inputs.key_release(keyboard.CTRL)
+            inputs.key_release(0x11D)
+
+            def tick():
+                if self.paste_token is not token:
+                    return False
+                if not active():
+                    self.cancel_typing()
+                    return False
+                chord = next(strokes, None)
+                if chord is None:
+                    self.cancel_typing()
+                    return False
+                keyboard.send_chord(inputs, chord)
+                return True
+
+            GLib.timeout_add(18, tick)
+
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_text(received, None)
+
     def keys(self, _, event):
+        if self.typing is not None and event.keyval == Gdk.KEY_Escape:
+            self.cancel_typing()
+            return True
+        if (
+            self.is_v(event)
+            and event.state & Gtk.accelerator_get_default_mod_mask() == Gdk.ModifierType.CONTROL_MASK
+        ):
+            vm = self.current()
+            if vm and self.states.get(vm.uid) == "running" and vm.uid in self.sessions:
+                _, screen, gtk_session = self.sessions[vm.uid]
+                if (
+                    screen
+                    and not gtk_session.props.pointer_grabbed
+                    and not isinstance(self.get_focus(), (Gtk.Entry, Gtk.TextView))
+                ):
+                    if not self.paste_key_down:
+                        self.paste_key_down = True
+                        self.paste()
+                    return True
         if event.keyval == Gdk.KEY_F11 and (self.full or self.controls["fullscreen"][0].get_sensitive()):
             self.fullscreen_mode()
             return True
