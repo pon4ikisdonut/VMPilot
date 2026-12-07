@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.qcow2
+*.iso
+*.fd
+*.log
+.venv/
+.ruff_cache/
+core
+core.*
+*.vmpilot
+*.vmdk
+*.vdi
+*.raw
+*.img
+*.vhd*

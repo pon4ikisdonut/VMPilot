@@ -1,0 +1,60 @@
+@define-color bg #1b2028;
+@define-color panel #222933;
+@define-color line #38424f;
+@define-color fg #e3eaf2;
+@define-color accent #70bcff;
+* { font-family: "Inter", "Noto Sans", sans-serif; font-size: 13px; }
+window, dialog, .background { background: @bg; color: @fg; }
+menubar, .bar, .foot, .library-title { background: #272e38; color: @fg; }
+menubar { padding: 1px 5px; }
+menubar > menuitem { padding: 4px 9px; }
+menu, menuitem, popover { background: @panel; color: @fg; }
+menuitem:hover, menuitem:active { background: #365372; }
+menuitem:disabled, button:disabled, button:disabled image { color: #606b7a; }
+.bar { padding: 4px 8px; border-bottom: 1px solid #11161d; }
+.foot { padding: 5px 12px; border-top: 1px solid @line; }
+.foot label, .small { font-size: 12px; color: #acbaca; }
+button { color: @fg; background: #303a48; border: 1px solid #455265; border-radius: 5px; box-shadow: none; text-shadow: none; padding: 6px 12px; min-height: 18px; }
+button:hover { background: #3b4b60; }
+button:active { background: #29486c; }
+button.flat, button.tool, button.tabclose, button.link { background: transparent; border: none; box-shadow: none; }
+button.tool { padding: 6px 8px; min-width: 18px; }
+button.tool:hover, button.tabclose:hover, button.flat:hover { background: #394658; }
+button.tabclose { padding: 1px; min-width: 16px; min-height: 16px; }
+button.link { color: @accent; padding: 4px 0; }
+button.link:hover label { text-decoration: underline; }
+button.suggested-action { color: white; background: #216bca; border-color: #3b86e4; }
+button.suggested-action:hover { background: #287ce4; }
+.play image, .good { color: #65db9a; }
+.stop image { color: #fc8585; }
+.pause image { color: #ffcb75; }
+.accent, .accent image { color: @accent; }
+separator { background: @line; min-width: 1px; min-height: 1px; }
+paned > separator { background: #10151c; min-width: 3px; }
+entry, spinbutton, combobox button, searchentry, textview text { color: @fg; background: #151b23; border: 1px solid #3c4859; border-radius: 4px; box-shadow: none; }
+entry:focus, spinbutton:focus { border-color: #5dafff; }
+entry, spinbutton { padding: 4px 8px; min-height: 23px; }
+selection { background: #3265a0; color: white; }
+.library, .library list, .library viewport { background: #1e252e; color: @fg; }
+.library-title { padding: 9px 13px; font-weight: bold; }
+row { padding: 7px 10px; border-radius: 4px; }
+row:hover { background: #303b4a; }
+row:selected { background: #284d74; color: white; }
+notebook { border: 0; background: @bg; }
+notebook > header { background: #242b35; padding: 0; border: none; }
+notebook > header tab { padding: 7px 15px; color: #aabbce; border-right: 1px solid #151b22; border-top: 2px solid transparent; box-shadow: none; }
+notebook > header tab:checked { background: @bg; color: white; border-top-color: #60adff; }
+notebook > stack, viewport { background: @bg; }
+.title { font-size: 28px; font-weight: 700; letter-spacing: -0.5px; }
+.heading { font-size: 17px; font-weight: 600; }
+.section { font-size: 12px; font-weight: bold; color: #9caec3; letter-spacing: 0.7px; }
+.muted { color: #9cafc4; }
+.hero { background: linear-gradient(115deg, #212f40, #1d2b40); border-radius: 9px; border: 1px solid #34485f; padding: 16px 24px; }
+.tile { background: #252e3a; border: 1px solid #3a4759; padding: 19px 12px; border-radius: 7px; }
+.tile:hover { background: #2c3c50; border-color: #5499de; }
+.tile image { color: #79c4ff; }
+.tile label { font-weight: 600; }
+.panel { background: #222a35; border-radius: 7px; border: 1px solid #354151; padding: 18px; }
+.monitor { background: #111720; border: 1px solid #354050; border-radius: 6px; padding: 24px; }
+.monitor label { color: #91a5bd; }
+.dialog-action-area { padding: 8px; }

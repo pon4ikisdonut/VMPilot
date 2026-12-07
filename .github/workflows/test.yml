@@ -1,0 +1,16 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-utils qemu-block-extra python3-gi gir1.2-gtk-3.0 gir1.2-spiceclientgtk-3.0 xvfb xauth
+      - name: Test disk operations and GTK
+        run: xvfb-run -a env VMPILOT_UI_TEST=1 /usr/bin/python3 -m unittest discover -s tests -v
