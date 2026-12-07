@@ -79,7 +79,7 @@ def short(s, length=30):
     return w
 
 
-def popup(parent, title, body="", question=False):
+def popup(parent, title, body="", question=False, *, confirm=None):
     d = Gtk.MessageDialog(
         transient_for=parent,
         modal=True,
@@ -92,7 +92,11 @@ def popup(parent, title, body="", question=False):
         d.format_secondary_text(str(body)[:1800])
     if question:
         d.add_button(tr("Cancel", "Отмена"), Gtk.ResponseType.CANCEL)
-    d.add_button(tr("Continue", "Продолжить") if question else "OK", Gtk.ResponseType.OK)
+    label = confirm or (tr("Continue", "Продолжить") if question else "OK")
+    accept = d.add_button(label, Gtk.ResponseType.OK)
+    if confirm:
+        style(accept, "destructive-action")
+        d.set_default_response(Gtk.ResponseType.CANCEL)
     ok = d.run() == Gtk.ResponseType.OK
     d.destroy()
     return ok

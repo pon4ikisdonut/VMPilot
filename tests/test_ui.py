@@ -165,8 +165,40 @@ class UITest(unittest.TestCase):
                     win.close_tab()
                     win.open_tab(vm)
                     wait(ready)
-                    win.control("quit")
-                    wait(lambda: win.states[vm.uid] == "off")
+                    # This BIOS-only guest has no ACPI shutdown handler.
+                    proc = win.children[vm.uid][0]
+                    win.controls["shutdown"][1].clicked()
+                    wait(lambda: win.power_notice.get_visible() and not win.jobs)
+                    self.assertEqual(engine.status(vm), "running")
+                    self.assertFalse(win.controls["shutdown"][1].get_sensitive())
+                    self.assertTrue(win.controls["force"][1].get_sensitive())
+                    win.shutdown_requests[vm.uid] -= 11
+                    win.update()
+                    self.assertIn("still running", win.power_text.get_text())
+                    win.tabs.set_current_page(0)
+                    wait(lambda: not win.power_notice.get_visible())
+                    win.open_tab(vm)
+                    self.assertTrue(win.power_notice.get_visible())
+
+                    def respond(response):
+                        for dialog in Gtk.Window.list_toplevels():
+                            if isinstance(dialog, Gtk.MessageDialog) and dialog.get_visible():
+                                dialog.response(response)
+                                return False
+                        return True
+
+                    GLib.timeout_add(50, respond, Gtk.ResponseType.CANCEL)
+                    win.power_force.clicked()
+                    self.assertEqual(engine.status(vm), "running")
+                    self.assertFalse(win.jobs)
+                    GLib.timeout_add(50, respond, Gtk.ResponseType.OK)
+                    win.controls["force"][1].clicked()
+                    wait(lambda: win.states[vm.uid] == "off" and proc.poll() is not None)
+                    self.assertEqual(proc.returncode, 0)
+                    self.assertFalse(win.power_notice.get_visible())
+                    self.assertFalse(win.controls["force"][1].get_sensitive())
+                    self.assertTrue(win.controls["start"][1].get_sensitive())
+                    self.assertTrue(win.controls["edit"][1].get_sensitive())
                 self.assertFalse(problems, problems)
             finally:
                 for vm in library.vms.values():

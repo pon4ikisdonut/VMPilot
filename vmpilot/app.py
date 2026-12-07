@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 
 import gi
 
@@ -70,6 +71,7 @@ class Window(Gtk.ApplicationWindow):
         self.stretch = self.lib.data.get("stretch", True)
         self.storage = {}
         self.revisions = {}
+        self.shutdown_requests = {}
         self.jobs = 0
         self.gl_ok = widgets.supports_gl()
         self.full = False
@@ -154,6 +156,24 @@ class Window(Gtk.ApplicationWindow):
         self.controls = {}
         self.menu = add(root, Gtk.MenuBar())
         self.bar = add(root, style(box(gap=2), "bar"))
+        self.power_notice = add(root, style(box(gap=12), "power-notice"))
+        add(self.power_notice, icon("system-shutdown", 20))
+        self.power_text = add(self.power_notice, text("", wrap=True), True)
+        self.power_text.set_max_width_chars(65)
+        self.power_force = add(
+            self.power_notice,
+            button(
+                tr("Force power off…", "Выключить принудительно…"),
+                self.force_off,
+                "media-playback-stop",
+                "stop",
+            ),
+        )
+        self.power_force.set_valign(Gtk.Align.CENTER)
+        add(
+            self.power_notice,
+            button("", self.dismiss_shutdown, "window-close", "tool", tr("Hide message", "Скрыть сообщение")),
+        )
         self.notice = add(root, style(box(gap=12), "disk-notice"))
         add(self.notice, icon("dialog-warning", 22))
         details = add(self.notice, box(True, gap=3), True)
@@ -266,10 +286,17 @@ class Window(Gtk.ApplicationWindow):
         )
         action(
             "shutdown",
-            tr("Shut down guest", "Завершить работу гостя"),
-            lambda: self.control("system_powerdown"),
+            tr("Shut down guest (ACPI)", "Завершить работу гостевой ОС (ACPI)"),
+            self.shutdown_guest,
             "",
             "system-shutdown",
+        )
+        action(
+            "force",
+            tr("Force power off…", "Выключить принудительно…"),
+            self.force_off,
+            "",
+            "media-playback-stop",
             "stop",
         )
         action(
@@ -279,7 +306,6 @@ class Window(Gtk.ApplicationWindow):
             "",
             "view-refresh",
         )
-        action("force", tr("Force power off", "Выключить принудительно"), lambda: self.control("quit", True))
         sep()
         action(
             "paste",
@@ -417,7 +443,7 @@ class Window(Gtk.ApplicationWindow):
             return False
         self.open_tab(row.vm)
         menu = Gtk.Menu()
-        for key in ["start", "pause", "shutdown", "edit", "clone", "snap", "folder", "remove"]:
+        for key in ["start", "pause", "shutdown", "force", "edit", "clone", "snap", "folder", "remove"]:
             item = Gtk.MenuItem(label=self.controls[key][0].get_label())
             item.set_sensitive(self.controls[key][0].get_sensitive())
             item.connect("activate", lambda _, k=key: self.actions[k]())
@@ -657,6 +683,31 @@ class Window(Gtk.ApplicationWindow):
         self.retry.set_visible(failed)
         self.retry.set_sensitive(uid not in self.busy)
 
+    def dismiss_shutdown(self):
+        vm = self.current()
+        if vm:
+            self.shutdown_requests.pop(vm.uid, None)
+            self.update()
+
+    def update_power_notice(self, uid, state):
+        requested = self.shutdown_requests.get(uid)
+        if requested is None or self.states.get(uid) != "running":
+            self.power_notice.hide()
+            return
+        if monotonic() - requested < 10:
+            msg = tr(
+                "Shutdown requested. Waiting for the guest OS…",
+                "Запрос на выключение отправлен. Ждём завершения работы гостевой ОС…",
+            )
+        else:
+            msg = tr(
+                "The VM is still running. Check the guest for a prompt or force power off if it is stuck.",
+                "ВМ всё ещё работает. Проверь, ждёт ли гостевая ОС подтверждения. Если она зависла, можно выключить ВМ принудительно.",
+            )
+        self.power_text.set_text(msg)
+        self.power_force.set_sensitive(state == "running")
+        self.power_notice.show()
+
     def update(self):
         if self.closed:
             return False
@@ -664,6 +715,7 @@ class Window(Gtk.ApplicationWindow):
         uid = vm.uid if vm else None
         state = "busy" if uid in self.busy else self.states.get(uid, "unknown")
         self.update_notice(vm)
+        self.update_power_notice(uid, state)
         self.russian.set_sensitive(bool(vm))
         self.russian.set_active(bool(vm and self.lib.data.get("ru_layout", {}).get(uid, False)))
         on, off = state in engine.CONSOLE_STATES, state == "off"
@@ -672,8 +724,8 @@ class Window(Gtk.ApplicationWindow):
             start=off or state in ("paused", "io-error"),
             pause=state == "running",
             reset=healthy,
-            shutdown=state == "running",
-            force=on,
+            shutdown=state == "running" and uid not in self.shutdown_requests,
+            force=vm is not None and state not in ("off", "busy", "unknown", "shutdown"),
             cad=healthy,
             paste=state == "running" and uid in self.sessions and self.typing is None,
             media=on or off,
@@ -745,6 +797,8 @@ class Window(Gtk.ApplicationWindow):
             self.storage[vm.uid] = disk
         else:
             self.storage.pop(vm.uid, None)
+        if state not in ("running", "unknown"):
+            self.shutdown_requests.pop(vm.uid, None)
         old = self.states.get(vm.uid)
         self.states[vm.uid] = state
         if old == state:
@@ -892,6 +946,44 @@ class Window(Gtk.ApplicationWindow):
                 self.set_state(vm, *report)
 
             self.work(launch, started, vm.uid)
+
+    def shutdown_guest(self):
+        vm = self.current()
+        if not vm or vm.uid in self.busy or self.states.get(vm.uid) != "running":
+            return
+        self.cancel_typing()
+
+        def request():
+            engine.qmp(vm, "system_powerdown")
+            return engine.probe(vm)
+
+        def sent(report):
+            if report[0] in ("running", "unknown"):
+                self.shutdown_requests[vm.uid] = monotonic()
+            self.set_state(vm, *report)
+
+        self.work(request, sent, vm.uid)
+
+    def force_off(self):
+        vm = self.current()
+        if not vm or vm.uid in self.busy or not self.controls["force"][0].get_sensitive():
+            return
+        self.cancel_typing()
+        if not popup(
+            self,
+            tr(f"Force power off “{vm.name}”?", f"Принудительно выключить «{vm.name}»?"),
+            tr(
+                "This cuts power immediately. Unsaved data may be lost.",
+                "Питание ВМ отключится сразу. Несохранённые данные могут быть потеряны.",
+            ),
+            True,
+            confirm=tr("Force power off", "Выключить принудительно"),
+        ):
+            return
+        # The guest may have finished shutting down while the dialog was open.
+        if self.states.get(vm.uid) == "off" or vm.uid in self.busy:
+            return
+        self.work(lambda: engine.power_off(vm), lambda report: self.set_state(vm, *report), vm.uid)
 
     def control(self, cmd, force=False, **kwargs):
         vm = self.current()

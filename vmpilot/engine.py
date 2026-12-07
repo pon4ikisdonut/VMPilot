@@ -43,6 +43,21 @@ def qmp(vm, cmd, **args):
             return result
 
 
+def power_off(vm, timeout=6):
+    """Power cut requested by the user. Wait for QEMU to release its monitor."""
+    try:
+        qmp(vm, "quit")
+    except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
+        # QEMU can close the socket before delivering the quit reply.
+        pass
+    deadline = time.monotonic() + timeout
+    while status(vm) != "off":
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"QEMU: {vm.name} — quit timeout")
+        time.sleep(0.1)
+    return "off", None
+
+
 def status(vm):
     try:
         return qmp(vm, "query-status")["status"]

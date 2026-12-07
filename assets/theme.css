@@ -60,3 +60,6 @@ notebook > stack, viewport { background: @bg; }
 .dialog-action-area { padding: 8px; }
 .disk-notice { background: #3a301f; color: #ffdb9a; padding: 10px 16px; border-bottom: 1px solid #7a5b31; }
 .disk-warning, .disk-notice image { color: #ffc16b; }
+.power-notice { background: #233950; color: #d7eaff; padding: 10px 16px; border-bottom: 1px solid #43668e; }
+button.destructive-action { background: #aa343e; color: white; border-color: #cf5360; }
+button.destructive-action:hover { background: #c53d49; }

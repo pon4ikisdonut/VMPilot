@@ -42,6 +42,12 @@ Focus a field inside the guest, release the pointer with **Ctrl+Alt**, then pres
 
 Select **Hardware → VirtIO GPU · VirGL 3D**. The host needs an accessible DRM render node and DRI3 under X11. The guest needs the virtio_gpu kernel driver and Mesa. Run `glxinfo -B` inside a graphical guest and look for `virgl` in the renderer. Use VirtIO GPU 2D if GL initialization fails. Windows 3D acceleration and GPU passthrough are outside this release.
 
+## Power controls
+
+The power button requests an orderly ACPI shutdown. If the VM is still running after 10 seconds, check for a prompt in the guest. Some installers and unresponsive guests ignore ACPI.
+
+The red square **Force power off** cuts power to the selected VM after confirmation, even while paused. Unsaved data may be lost. VMPilot never forces a shutdown on a timer.
+
 ## Storage and lifecycle
 
 - Open a trusted `machine.vmpilot` to register an existing directory. Import converts a trusted QCOW2, VMDK, VDI, raw, VHD or VHDX image into an independent QCOW2 copy. Match the source firmware and storage controller. A VMX file is not imported. Never open untrusted images, configuration files or machine directories.
